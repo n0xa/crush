@@ -8,7 +8,10 @@ import (
 	"bufio"
 	"bytes"
 	"crypto/rand"
+	"crypto/sha256"
+	"crypto/tls"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -52,15 +55,73 @@ func New(spec *oauth.GatewaySpec, token string, base http.RoundTripper) (*Adapte
 	if base == nil {
 		base = http.DefaultTransport
 	}
+	if spec.HTTP1 {
+		base = forceHTTP1(base)
+	}
 	return &Adapter{Base: base, Token: token, request: reqCode, response: respCode}, nil
 }
 
+// forceHTTP1 returns a transport that will not negotiate HTTP/2. Go enables it
+// by default against servers that offer it, and a client that impersonates a
+// Node-based one is expected to speak HTTP/1.1. Only a concrete
+// [*http.Transport] can be reconfigured; anything else passes through.
+func forceHTTP1(base http.RoundTripper) http.RoundTripper {
+	transport, ok := base.(*http.Transport)
+	if !ok {
+		return base
+	}
+	clone := transport.Clone()
+	clone.ForceAttemptHTTP2 = false
+	if clone.TLSClientConfig == nil {
+		clone.TLSClientConfig = &tls.Config{}
+	}
+	clone.TLSClientConfig.NextProtos = []string{"http/1.1"}
+	return clone
+}
+
+// compile parses a jq program and compiles it with the adapter's own
+// functions available to it.
 func compile(program string) (*gojq.Code, error) {
 	query, err := gojq.Parse(program)
 	if err != nil {
 		return nil, err
 	}
-	return gojq.Compile(query)
+	return gojq.Compile(query,
+		gojq.WithFunction("sha256hex", 1, 1, sha256Hex),
+		gojq.WithFunction("uuid", 0, 0, uuidFunc),
+	)
+}
+
+// sha256Hex is the jq function sha256hex(s): the lowercase hex SHA-256 of s's
+// UTF-8 bytes. It exists because a program that signs a request (an
+// impersonated client's billing block, a body checksum) needs a hash jq does
+// not provide.
+func sha256Hex(_ any, args []any) any {
+	s, ok := args[0].(string)
+	if !ok {
+		return fmt.Errorf("sha256hex: expected a string, got %T", args[0])
+	}
+	sum := sha256.Sum256([]byte(s))
+	return hex.EncodeToString(sum[:])
+}
+
+// uuidFunc is the jq function uuid: a fresh random RFC 4122 version 4 UUID.
+// A program that stamps a request with a per-request id, as an impersonated
+// client does, needs one.
+func uuidFunc(_ any, _ []any) any {
+	return newUUID()
+}
+
+// newUUID returns a random RFC 4122 version 4 UUID, falling back to the nil
+// UUID rather than failing when randomness is unavailable.
+func newUUID() string {
+	var b [16]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return "00000000-0000-4000-8000-000000000000"
+	}
+	b[6] = (b[6] & 0x0f) | 0x40
+	b[8] = (b[8] & 0x3f) | 0x80
+	return fmt.Sprintf("%x-%x-%x-%x-%x", b[0:4], b[4:6], b[6:8], b[8:10], b[10:16])
 }
 
 // run evaluates a program once and returns its single result.
@@ -266,7 +327,7 @@ func (c *eventConverter) Close() error {
 
 // nextEvent reads one upstream event, rewrites it, and queues the result.
 func (c *eventConverter) nextEvent() error {
-	data, err := readEvent(c.reader())
+	name, data, err := readEvent(c.reader())
 	switch {
 	case err != nil && err != io.EOF:
 		return err
@@ -296,9 +357,7 @@ func (c *eventConverter) nextEvent() error {
 	if !ok {
 		// Comments, keepalives, and any non-JSON data pass through with their
 		// framing intact; the program only sees events it can parse.
-		c.pending.WriteString("data: ")
-		c.pending.WriteString(data)
-		c.pending.WriteString("\n\n")
+		writeEvent(&c.pending, name, data)
 		return nil
 	}
 
@@ -324,11 +383,24 @@ func (c *eventConverter) nextEvent() error {
 		if err != nil {
 			return fmt.Errorf("encode rewritten event: %w", err)
 		}
-		c.pending.WriteString("data: ")
-		c.pending.Write(encoded)
-		c.pending.WriteString("\n\n")
+		writeEvent(&c.pending, name, string(encoded))
 	}
 	return nil
+}
+
+// writeEvent queues one server-sent event. The event name is framing, not data
+// the program rewrites, so it is carried over verbatim: a provider whose
+// events are named (Anthropic's message_start, message_delta, ...) dispatches
+// on it, and dropping it would leave the stream unreadable.
+func writeEvent(w *bytes.Buffer, name, data string) {
+	if name != "" {
+		w.WriteString("event: ")
+		w.WriteString(name)
+		w.WriteString("\n")
+	}
+	w.WriteString("data: ")
+	w.WriteString(data)
+	w.WriteString("\n\n")
 }
 
 func (c *eventConverter) reader() *bufio.Reader {
@@ -338,41 +410,45 @@ func (c *eventConverter) reader() *bufio.Reader {
 	return c.buffered
 }
 
-// readEvent reads one SSE event's data, the accumulated data lines of a
-// blank-line-terminated block. io.EOF is returned with the final block when
-// the stream ends inside one.
-func readEvent(r *bufio.Reader) (string, error) {
-	var data strings.Builder
+// readEvent reads one SSE event: its name, from an event: line, and its data,
+// the accumulated data lines of a blank-line-terminated block. io.EOF is
+// returned with the final block when the stream ends inside one.
+func readEvent(r *bufio.Reader) (name, data string, err error) {
+	var dataLines strings.Builder
 	for {
-		line, err := r.ReadString('\n')
+		line, readErr := r.ReadString('\n')
 		trimmed := strings.TrimRight(line, "\r\n")
 		switch {
-		case trimmed == "" && err == nil:
-			if data.Len() > 0 {
-				return strings.TrimSuffix(data.String(), "\n"), nil
+		case trimmed == "" && readErr == nil:
+			if dataLines.Len() > 0 {
+				return name, strings.TrimSuffix(dataLines.String(), "\n"), nil
 			}
 			// Blank line outside an event: keep reading.
 		case strings.HasPrefix(trimmed, ":"):
 			// Comment line; ignored.
+		case strings.HasPrefix(trimmed, "event:"):
+			name = strings.TrimPrefix(strings.TrimPrefix(trimmed, "event:"), " ")
 		case strings.HasPrefix(trimmed, "data:"):
 			// SSE allows one optional space after the prefix, and multiple
 			// data lines join with newlines.
-			data.WriteString(strings.TrimPrefix(strings.TrimPrefix(trimmed, "data:"), " "))
-			data.WriteString("\n")
+			dataLines.WriteString(strings.TrimPrefix(strings.TrimPrefix(trimmed, "data:"), " "))
+			dataLines.WriteString("\n")
 		}
-		if err != nil {
-			if err == io.EOF && data.Len() > 0 {
-				return strings.TrimSuffix(data.String(), "\n"), io.EOF
+		if readErr != nil {
+			if readErr == io.EOF && dataLines.Len() > 0 {
+				return name, strings.TrimSuffix(dataLines.String(), "\n"), io.EOF
 			}
-			return "", err
+			return name, "", readErr
 		}
 	}
 }
 
-// firstHeaders flattips a header set to one value per key, the shape the
-// programs work with.
-func firstHeaders(h http.Header) map[string]string {
-	flat := make(map[string]string, len(h))
+// firstHeaders flattens a header set to one value per key, the shape the
+// programs work with. The values are boxed as any so a program can iterate
+// the map: jq understands map[string]any, not the map[string]string Go
+// headers natively are.
+func firstHeaders(h http.Header) map[string]any {
+	flat := make(map[string]any, len(h))
 	for key, values := range h {
 		if len(values) > 0 {
 			flat[key] = values[0]

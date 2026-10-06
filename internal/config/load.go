@@ -569,12 +569,14 @@ func (c *Config) configureProviders(ctx context.Context, store *ConfigStore, env
 				}
 				*field = resolved
 			}
-			for k, v := range auth.ExtraParams {
-				resolved, err := resolver.ResolveValue(v)
-				if err != nil {
-					return fmt.Errorf("resolving provider %s OAuth param %q: %w", id, k, err)
+			for _, values := range []map[string]string{auth.ExtraParams, auth.TokenHeaders} {
+				for k, v := range values {
+					resolved, err := resolver.ResolveValue(v)
+					if err != nil {
+						return fmt.Errorf("resolving provider %s OAuth value %q: %w", id, k, err)
+					}
+					values[k] = resolved
 				}
-				auth.ExtraParams[k] = resolved
 			}
 		}
 
@@ -583,10 +585,10 @@ func (c *Config) configureProviders(ctx context.Context, store *ConfigStore, env
 		if providerConfig.Gateway != nil {
 			if providerConfig.Gateway.Usable() {
 				// The adapter is attached where a provider family lets the
-				// SDK take a client, today google. Saying so beats ignoring
-				// the declaration.
-				if providerConfig.Type != catwalk.TypeGoogle {
-					slog.Warn("Gateway adapter is only applied to google-type providers",
+				// SDK take a client, today google and anthropic. Saying so
+				// beats ignoring the declaration.
+				if providerConfig.Type != catwalk.TypeGoogle && providerConfig.Type != catwalk.TypeAnthropic {
+					slog.Warn("Gateway adapter is only applied to google- and anthropic-type providers",
 						"provider", id, "type", string(providerConfig.Type))
 				}
 				if _, err := gateway.New(providerConfig.Gateway, "", nil); err != nil {
