@@ -301,6 +301,14 @@ type MCPConfig struct {
 	// Crush picks the first free port from its default range.
 	OAuthCallbackPort int `json:"oauth_callback_port,omitempty" jsonschema:"description=Fixed localhost port for the OAuth callback, required by providers that enforce exact-match redirect URIs"`
 
+	// OAuthCallbackHost pins the host used in the OAuth redirect URI
+	// and the callback listener bind. Some providers only accept
+	// IP-literal loopback redirect URLs — Canva's developer portal,
+	// for example, rejects "localhost" — so set this to "127.0.0.1"
+	// for those. When omitted, Crush uses "localhost". Write IPv6
+	// loopback as "[::1]".
+	OAuthCallbackHost string `json:"oauth_callback_host,omitempty" jsonschema:"description=Host used in the MCP OAuth redirect URI and callback listener bind. Set to 127.0.0.1 for providers that require IP-literal loopback redirects (e.g. Canva); defaults to localhost"`
+
 	// OAuthToken is the persisted OAuth token for this server. It is
 	// managed internally and stored in the global data config.
 	OAuthToken *oauth.Token `json:"oauth_token,omitempty" jsonschema:"-"`

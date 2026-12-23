@@ -19,7 +19,16 @@ func newOAuthHandler(ctx context.Context, cfg *config.ConfigStore, name, url str
 		return nil, err
 	}
 	// Trim the trailing slash for PRM discovery compatibility.
-	h, err := mcpoauth.NewHandler(name, strings.TrimSuffix(url, "/"), m.OAuthToken, preregistered, configTokenStore{cfg, name}, mcpoauth.IsInteractive(ctx), m.OAuthCallbackPort)
+	h, err := mcpoauth.NewHandler(
+		name,
+		strings.TrimSuffix(url, "/"),
+		m.OAuthToken,
+		preregistered,
+		configTokenStore{cfg, name},
+		mcpoauth.IsInteractive(ctx),
+		m.OAuthCallbackPort,
+		m.OAuthCallbackHost,
+	)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create OAuth handler for mcp %q: %w", name, err)
 	}

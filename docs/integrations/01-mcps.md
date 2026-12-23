@@ -111,6 +111,38 @@ and authenticates as the specified client. When omitted, Crush attempts
 dynamic registration automatically (works with Linear, Notion, and other
 servers that support RFC 7591).
 
+##### Callback host
+
+The OAuth redirect URI defaults to `http://localhost:<port>/callback`.
+Some providers only accept IP-literal loopback redirect URLs — Canva's
+developer portal, for example, rejects `localhost` and requires
+`127.0.0.1` — so the default URI is refused at the authorize step with
+"the provided redirect uri doesn't match any of the stored URIs for this
+client". Set `oauth_callback_host` (crushrc: `--oauth-callback-host`) to
+pin the host used in both the redirect URI and the local callback
+listener:
+
+```json
+{
+  "mcp": {
+    "canva": {
+      "type": "http",
+      "url": "https://api.canva.com/connect/v1/mcp",
+      "oauth": true,
+      "oauth_client_id": "OC-yourclientid",
+      "oauth_client_secret": "$CANVA_MCP_SECRET",
+      "oauth_callback_port": 40704,
+      "oauth_callback_host": "127.0.0.1"
+    }
+  }
+}
+```
+
+Register the matching redirect URL with the provider
+(`http://127.0.0.1:40704/callback` for the example above), and pin the
+same port with `oauth_callback_port` when the provider enforces
+exact-match URLs. Write IPv6 loopback as `[::1]`.
+
 #### Sessionless servers
 
 Some HTTP MCP servers are sessionless — they never issue a

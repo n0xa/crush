@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"strings"
 	"sync"
@@ -58,7 +59,7 @@ func WithoutInteractive(ctx context.Context) context.Context {
 // re-registering clients.
 const callbackPath = "/callback"
 
-// callbackPorts are the localhost ports tried, in order, for the OAuth
+// callbackPorts are the loopback ports tried, in order, for the OAuth
 // redirect listener. The first available one is used.
 var callbackPorts = []int{
 	40704, 40705, 40706, 40707, 40708,
@@ -129,6 +130,19 @@ type TokenStore interface {
 	Remove(rejected *oauth.Token, reason error) *oauth.Token
 }
 
+// isBracketedIPv6 reports whether host is an IPv6 address written in
+// brackets, the only form in which a callback host may carry a colon.
+// Requiring the brackets to actually close also keeps a port spliced into
+// the host — "127.0.0.1:40704", "[::1]:40704" — out of the redirect URI,
+// where it would silently double the port.
+func isBracketedIPv6(host string) bool {
+	if len(host) < 3 || host[0] != '[' || host[len(host)-1] != ']' {
+		return false
+	}
+	_, err := netip.ParseAddr(host[1 : len(host)-1])
+	return err == nil
+}
+
 // NewHandler creates a new OAuth handler for an MCP server. savedToken,
 // if present, restores a prior session: its access/refresh tokens and
 // captured client registration are injected so the SDK can use and
@@ -137,7 +151,9 @@ type TokenStore interface {
 // dynamic client registration. store persists every obtained or refreshed
 // token and forgets one the server rejects. interactive
 // permits the browser flow; pass false for background connections
-// (startup) so a bad token never opens a browser.
+// (startup) so a bad token never opens a browser. callbackHost pins the
+// host named in the redirect URI and bound by the callback listener;
+// empty means "localhost".
 func NewHandler(
 	serverName string,
 	serverURL string,
@@ -146,10 +162,21 @@ func NewHandler(
 	store TokenStore,
 	interactive bool,
 	callbackPort int,
+	callbackHost string,
 ) (*Handler, error) {
+	if callbackHost == "" {
+		callbackHost = "localhost"
+	}
+	if strings.ContainsAny(callbackHost, " \t\r\n/") {
+		return nil, fmt.Errorf("invalid OAuth callback host %q: must not contain whitespace or slashes", callbackHost)
+	}
+	if strings.Contains(callbackHost, ":") && !isBracketedIPv6(callbackHost) {
+		return nil, fmt.Errorf("invalid OAuth callback host %q: a colon is only valid inside a bracketed IPv6 literal such as [::1]; set the port with oauth_callback_port instead", callbackHost)
+	}
 	receiver := &callbackReceiver{
 		serverName: serverName,
 		fixedPort:  callbackPort,
+		host:       callbackHost,
 	}
 
 	// Resolve the redirect port without binding it. The listener is only
@@ -169,7 +196,7 @@ func NewHandler(
 	if port == 0 {
 		lc := &net.ListenConfig{}
 		for _, p := range callbackPorts {
-			probe, err := lc.Listen(context.Background(), "tcp", fmt.Sprintf("localhost:%d", p))
+			probe, err := lc.Listen(context.Background(), "tcp", fmt.Sprintf("%s:%d", callbackHost, p))
 			if err == nil {
 				_ = probe.Close()
 				port = p
@@ -182,7 +209,7 @@ func NewHandler(
 	}
 	receiver.fixedPort = port
 
-	redirectURL := fmt.Sprintf("http://localhost:%d%s", port, callbackPath)
+	redirectURL := fmt.Sprintf("http://%s:%d%s", callbackHost, port, callbackPath)
 
 	h := &Handler{
 		receiver:    receiver,
@@ -474,7 +501,7 @@ func (h *Handler) Close() {
 	h.receiver.close()
 }
 
-// callbackReceiver owns the localhost listener that the authorization
+// callbackReceiver owns the loopback listener that the authorization
 // server redirects back to, and hands each authorization result to the
 // flow waiting for it.
 //
@@ -493,6 +520,12 @@ type callbackReceiver struct {
 	// port the registered redirect URI points at. When 0, a port is
 	// chosen from callbackPorts at bind time.
 	fixedPort int
+
+	// host is the OAuthCallbackHost config: the host the redirect URI
+	// names and the listener binds. NewHandler defaults an empty value
+	// to "localhost"; bindLocked defaults it defensively as well, so a
+	// directly constructed receiver keeps the historical localhost bind.
+	host string
 
 	mu sync.Mutex
 	// flight is the authorization currently awaiting a redirect, if any.
@@ -612,7 +645,11 @@ func (r *callbackReceiver) bindLocked() error {
 	server := &http.Server{Handler: mux}
 
 	lc := &net.ListenConfig{}
-	listener, err := lc.Listen(context.Background(), "tcp", fmt.Sprintf("localhost:%d", r.fixedPort))
+	host := r.host
+	if host == "" {
+		host = "localhost"
+	}
+	listener, err := lc.Listen(context.Background(), "tcp", fmt.Sprintf("%s:%d", host, r.fixedPort))
 	if err != nil {
 		return fmt.Errorf("failed to bind OAuth callback port %d: %w", r.fixedPort, err)
 	}

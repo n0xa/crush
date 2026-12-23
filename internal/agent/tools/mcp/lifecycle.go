@@ -146,6 +146,7 @@ func mcpConfigEqual(a, b config.MCPConfig) bool {
 		a.OAuthClientID == b.OAuthClientID &&
 		a.OAuthClientSecret == b.OAuthClientSecret &&
 		a.OAuthCallbackPort == b.OAuthCallbackPort &&
+		a.OAuthCallbackHost == b.OAuthCallbackHost &&
 		a.ChannelEnabled == b.ChannelEnabled
 }
 

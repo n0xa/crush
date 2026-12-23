@@ -198,7 +198,7 @@ func TestHandler_FreshAuthorize(t *testing.T) {
 		mu.Lock()
 		saved = tok
 		mu.Unlock()
-	}), true, 0)
+	}), true, 0, "")
 	require.NoError(t, err)
 	t.Cleanup(h.Close)
 	h.openURL = browserRedirect("fresh-code")
@@ -237,7 +237,7 @@ func TestHandler_PreregisteredClientSkipsDCR(t *testing.T) {
 	var saved *oauth.Token
 	h, err := NewHandler("test", mcpURL, nil, preregistered, funcStore(func(tok *oauth.Token) {
 		saved = tok
-	}), true, 0)
+	}), true, 0, "")
 	require.NoError(t, err)
 	t.Cleanup(h.Close)
 	h.openURL = browserRedirect("prereg-code")
@@ -269,7 +269,7 @@ func TestHandler_RestoreSkipsBrowser(t *testing.T) {
 		},
 	}
 
-	h, err := NewHandler("test", mcpURL, saved, nil, funcStore(func(*oauth.Token) {}), false, 0)
+	h, err := NewHandler("test", mcpURL, saved, nil, funcStore(func(*oauth.Token) {}), false, 0, "")
 	require.NoError(t, err)
 	t.Cleanup(h.Close)
 	h.openURL = func(string) error {
@@ -292,7 +292,7 @@ func TestHandler_TokenWithoutExpirySurvivesRestart(t *testing.T) {
 	base, mcpURL := newFakeAS(t, fakeASOpts{clientID: "c", accessToken: "forever", refreshedToken: "renewed", noExpiresIn: true})
 
 	var saved oauth.Token
-	h, err := NewHandler("test", mcpURL, nil, nil, funcStore(func(tok *oauth.Token) { saved = *tok }), true, 0)
+	h, err := NewHandler("test", mcpURL, nil, nil, funcStore(func(tok *oauth.Token) { saved = *tok }), true, 0, "")
 	require.NoError(t, err)
 	t.Cleanup(h.Close)
 	h.openURL = browserRedirect("code")
@@ -305,7 +305,7 @@ func TestHandler_TokenWithoutExpirySurvivesRestart(t *testing.T) {
 	renewable.RefreshToken = "refresh"
 	for name, tok := range map[string]oauth.Token{"saved": saved, "legacy": legacy, "renewable": renewable} {
 		t.Run(name, func(t *testing.T) {
-			restarted, err := NewHandler("test", mcpURL, &tok, nil, funcStore(func(*oauth.Token) {}), false, 0)
+			restarted, err := NewHandler("test", mcpURL, &tok, nil, funcStore(func(*oauth.Token) {}), false, 0, "")
 			require.NoError(t, err)
 			t.Cleanup(restarted.Close)
 			ts, err := restarted.TokenSource(t.Context())
@@ -342,7 +342,7 @@ func TestHandler_RestoredTokenRefreshTimesOut(t *testing.T) {
 			ExpiresAt:    time.Now().Add(-time.Hour).Unix(),
 			Client:       &oauth.OAuthClient{ClientID: "c", TokenURL: "https://as.example/token", AuthStyle: int(oauth2.AuthStyleInParams)},
 		}
-		h, err := NewHandler("test", "https://mcp.example/mcp", saved, nil, funcStore(func(*oauth.Token) {}), false, 40704)
+		h, err := NewHandler("test", "https://mcp.example/mcp", saved, nil, funcStore(func(*oauth.Token) {}), false, 40704, "")
 		require.NoError(t, err)
 		ts, err := h.TokenSource(t.Context())
 		require.NoError(t, err)
@@ -383,7 +383,7 @@ func TestHandler_RefreshPersists(t *testing.T) {
 		mu.Lock()
 		saver = tok
 		mu.Unlock()
-	}), false, 0)
+	}), false, 0, "")
 	require.NoError(t, err)
 	t.Cleanup(h.Close)
 	h.openURL = func(string) error {
@@ -427,7 +427,7 @@ func TestHandler_RejectedRefreshRemovesToken(t *testing.T) {
 		},
 	}
 	store := &recordingStore{}
-	h, err := NewHandler("test", srv.URL+"/mcp", saved, nil, store, false, 0)
+	h, err := NewHandler("test", srv.URL+"/mcp", saved, nil, store, false, 0, "")
 	require.NoError(t, err)
 	t.Cleanup(h.Close)
 	require.NotNil(t, h.Token())
@@ -607,7 +607,7 @@ func browserDeclines(rawAuthURL string) error {
 // as an authorization failure rather than a captured token.
 func TestHandler_AuthorizeError(t *testing.T) {
 	base, mcpURL := newFakeAS(t, fakeASOpts{clientID: "c", accessToken: "a"})
-	h, err := NewHandler("test", mcpURL, nil, nil, funcStore(func(*oauth.Token) {}), true, 0)
+	h, err := NewHandler("test", mcpURL, nil, nil, funcStore(func(*oauth.Token) {}), true, 0, "")
 	require.NoError(t, err)
 	t.Cleanup(h.Close)
 
@@ -623,7 +623,7 @@ func TestHandler_AuthorizeError(t *testing.T) {
 // ErrInteractiveAuthRequired so the caller can surface a needs-auth state.
 func TestHandler_BackgroundAuthorizeRefused(t *testing.T) {
 	base, mcpURL := newFakeAS(t, fakeASOpts{clientID: "c", accessToken: "a"})
-	h, err := NewHandler("test", mcpURL, nil, nil, funcStore(func(*oauth.Token) {}), false, 0)
+	h, err := NewHandler("test", mcpURL, nil, nil, funcStore(func(*oauth.Token) {}), false, 0, "")
 	require.NoError(t, err)
 	t.Cleanup(h.Close)
 	h.openURL = func(string) error {
@@ -647,7 +647,7 @@ func TestHandler_NobodyToAsk(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			base, mcpURL := newFakeAS(t, fakeASOpts{clientID: "c", accessToken: "a"})
-			h, err := NewHandler("test", mcpURL, nil, nil, funcStore(func(*oauth.Token) {}), true, 0)
+			h, err := NewHandler("test", mcpURL, nil, nil, funcStore(func(*oauth.Token) {}), true, 0, "")
 			require.NoError(t, err)
 			t.Cleanup(h.Close)
 			h.openURL = browserDeclines
@@ -668,7 +668,7 @@ func TestHandler_NobodyToAsk(t *testing.T) {
 // A connection deadline pauses for exactly as long as the user is signing in.
 func TestHandler_OnSignInCoversTheBrowser(t *testing.T) {
 	base, mcpURL := newFakeAS(t, fakeASOpts{clientID: "c", accessToken: "a"})
-	h, err := NewHandler("test", mcpURL, nil, nil, funcStore(func(*oauth.Token) {}), true, 0)
+	h, err := NewHandler("test", mcpURL, nil, nil, funcStore(func(*oauth.Token) {}), true, 0, "")
 	require.NoError(t, err)
 	t.Cleanup(h.Close)
 
@@ -687,7 +687,7 @@ func TestHandler_OnSignInCoversTheBrowser(t *testing.T) {
 
 func TestHandler_BrowserSuppressed(t *testing.T) {
 	base, mcpURL := newFakeAS(t, fakeASOpts{clientID: "c", accessToken: "a"})
-	h, err := NewHandler("test", mcpURL, nil, nil, funcStore(func(*oauth.Token) {}), true, 0)
+	h, err := NewHandler("test", mcpURL, nil, nil, funcStore(func(*oauth.Token) {}), true, 0, "")
 	require.NoError(t, err)
 	t.Cleanup(h.Close)
 
@@ -728,7 +728,7 @@ func TestHandler_BrowserSuppressed(t *testing.T) {
 // address of the flow that waits does it.
 func TestHandler_RedirectedElsewhere(t *testing.T) {
 	base, mcpURL := newFakeAS(t, fakeASOpts{clientID: "c", accessToken: "from-afar"})
-	h, err := NewHandler("test", mcpURL, nil, nil, funcStore(func(*oauth.Token) {}), true, 0)
+	h, err := NewHandler("test", mcpURL, nil, nil, funcStore(func(*oauth.Token) {}), true, 0, "")
 	require.NoError(t, err)
 	t.Cleanup(h.Close)
 	h.SetBrowserSuppress(true)
@@ -958,7 +958,7 @@ func TestHandler_PassesIssuerThrough(t *testing.T) {
 		accessToken:  "a",
 		issSupported: true,
 	})
-	h, err := NewHandler("test", mcpURL, nil, nil, funcStore(func(*oauth.Token) {}), true, 0)
+	h, err := NewHandler("test", mcpURL, nil, nil, funcStore(func(*oauth.Token) {}), true, 0, "")
 	require.NoError(t, err)
 	t.Cleanup(h.Close)
 
@@ -984,7 +984,7 @@ func TestHandler_RejectsWrongIssuer(t *testing.T) {
 		accessToken:  "a",
 		issSupported: true,
 	})
-	h, err := NewHandler("test", mcpURL, nil, nil, funcStore(func(*oauth.Token) {}), true, 0)
+	h, err := NewHandler("test", mcpURL, nil, nil, funcStore(func(*oauth.Token) {}), true, 0, "")
 	require.NoError(t, err)
 	t.Cleanup(h.Close)
 
@@ -1039,7 +1039,7 @@ func TestConnect_OneLoginOpensOneTab(t *testing.T) {
 	})
 	endpoint := newFakeMCP(t, authServer)
 
-	h, err := NewHandler("test", endpoint, nil, nil, funcStore(func(*oauth.Token) {}), true, 0)
+	h, err := NewHandler("test", endpoint, nil, nil, funcStore(func(*oauth.Token) {}), true, 0, "")
 	require.NoError(t, err)
 	t.Cleanup(h.Close)
 
@@ -1067,7 +1067,7 @@ func TestConnect_OneLoginOpensOneTab(t *testing.T) {
 func TestConnect_DeclinedLoginIsNotRepeated(t *testing.T) {
 	authServer, _ := newFakeAS(t, fakeASOpts{clientID: "c"})
 	endpoint := newFakeMCP(t, authServer)
-	h, err := NewHandler("test", endpoint, nil, nil, funcStore(func(*oauth.Token) {}), true, 0)
+	h, err := NewHandler("test", endpoint, nil, nil, funcStore(func(*oauth.Token) {}), true, 0, "")
 	require.NoError(t, err)
 	t.Cleanup(h.Close)
 
@@ -1084,4 +1084,89 @@ func TestConnect_DeclinedLoginIsNotRepeated(t *testing.T) {
 	}, nil)
 	require.ErrorContains(t, err, "access_denied")
 	require.Equal(t, int64(1), opens.Load())
+}
+
+// TestHandler_CallbackHost drives the full authorization flow with pinned
+// callback hosts and asserts the authorization request names that host in
+// the redirect URI. Flow completion also proves the callback listener bound
+// the same host: the simulated browser follows the redirect URI, so a
+// bind/host mismatch would fail the flow.
+func TestHandler_CallbackHost(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		host string
+		want string
+	}{
+		{name: "defaults to localhost", host: "", want: "localhost"},
+		{name: "ip literal loopback", host: "127.0.0.1", want: "127.0.0.1"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			base, mcpURL := newFakeAS(t, fakeASOpts{
+				clientID:     "host-client",
+				accessToken:  "host-access",
+				refreshToken: "host-refresh",
+			})
+
+			var (
+				mu          sync.Mutex
+				redirectURI string
+			)
+			captureRedirect := func(code string) func(string) error {
+				return func(rawAuthURL string) error {
+					u, err := url.Parse(rawAuthURL)
+					if err != nil {
+						return err
+					}
+					mu.Lock()
+					redirectURI = u.Query().Get("redirect_uri")
+					mu.Unlock()
+					return browserRedirect(code)(rawAuthURL)
+				}
+			}
+
+			h, err := NewHandler("test", mcpURL, nil, nil, funcStore(func(*oauth.Token) {}), true, 0, tc.host)
+			require.NoError(t, err)
+			t.Cleanup(h.Close)
+			h.openURL = captureRedirect("host-code")
+
+			require.NoError(t, authorizeWith401(t, h, base, mcpURL))
+
+			ts, err := h.TokenSource(t.Context())
+			require.NoError(t, err)
+			tok, err := ts.Token()
+			require.NoError(t, err)
+			require.Equal(t, "host-access", tok.AccessToken)
+
+			mu.Lock()
+			defer mu.Unlock()
+			cb, err := url.Parse(redirectURI)
+			require.NoError(t, err)
+			require.Equal(t, tc.want, cb.Hostname())
+		})
+	}
+}
+
+// TestHandler_InvalidCallbackHost rejects callback hosts that would splice
+// into a malformed redirect URI instead of failing at bind time.
+func TestHandler_InvalidCallbackHost(t *testing.T) {
+	for _, host := range []string{
+		"bad host",         // whitespace
+		"http://localhost", // scheme and slashes
+		"::1",              // bare IPv6, missing brackets
+		"[::1",             // bracket that never closes
+		"127.0.0.1:40704",  // port spliced into the host
+		"[::1]:40704",      // bracketed IPv6 with a trailing port
+	} {
+		_, err := NewHandler("test", "https://mcp.example/mcp", nil, nil, funcStore(func(*oauth.Token) {}), false, 0, host)
+		require.Error(t, err, "host %q must be rejected", host)
+	}
+}
+
+// TestHandler_CallbackHostAcceptsBracketedIPv6 accepts the bracketed IPv6
+// form the docs prescribe. The fixed port keeps NewHandler from probing, so
+// this asserts validation only, not that IPv6 loopback is reachable.
+func TestHandler_CallbackHostAcceptsBracketedIPv6(t *testing.T) {
+	h, err := NewHandler("test", "https://mcp.example/mcp", nil, nil, funcStore(func(*oauth.Token) {}), false, 40704, "[::1]")
+	require.NoError(t, err)
+	t.Cleanup(h.Close)
 }

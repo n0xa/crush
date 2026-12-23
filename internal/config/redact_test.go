@@ -176,6 +176,7 @@ var safeFields = map[string]bool{
 	"config.MCPChannelReplyRoute.TargetParam":     true,
 	"config.MCPChannelReplyRoute.Tool":            true,
 	"config.MCPConfig.Command":                    true,
+	"config.MCPConfig.OAuthCallbackHost":          true,
 	"config.MCPConfig.OAuthClientID":              true,
 	"config.MCPConfig.Type":                       true,
 	"config.MCPConfig.URL":                        true,
